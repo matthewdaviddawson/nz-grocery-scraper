@@ -27,7 +27,9 @@ jobs:
   scrape:
     name: scrape (${{ matrix.chain }})
     runs-on: ubuntu-latest
-    timeout-minutes: 340
+    # GitHub's limit is 360. FreshChoice is the longest (about 262 min on 6 Dec); prices are
+    # uploaded as they're scraped, so even a timed-out run keeps most of the day's prices.
+    timeout-minutes: 355
     strategy:
       fail-fast: false
       matrix:
