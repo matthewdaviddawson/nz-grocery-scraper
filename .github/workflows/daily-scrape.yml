@@ -22,29 +22,52 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # One job per chain: each gets its own time limit, and one chain failing or running
+  # long doesn't hold up the others. Each chain uses its own website, and pacing is per site.
   scrape:
+    name: scrape (${{ matrix.chain }})
     runs-on: ubuntu-latest
     timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        chain: [woolworths, new_world, paknsave, freshchoice, supervalue]
     steps:
+      # Honour the "chains" input (or the CHAINS variable): skip chains not listed.
+      - name: Pick chain
+        id: pick
+        env:
+          SELECTED: ${{ inputs.chains || vars.CHAINS }}
+        run: |
+          list=",$(echo "$SELECTED" | tr -d ' '),"
+          if [ -z "$SELECTED" ] || [[ "$list" == *",${{ matrix.chain }},"* ]]; then echo "run=true" >> "$GITHUB_OUTPUT"; else echo "run=false" >> "$GITHUB_OUTPUT"; fi
+
       - uses: actions/checkout@v4
+        if: steps.pick.outputs.run == 'true'
 
       - uses: actions/setup-node@v4
+        if: steps.pick.outputs.run == 'true'
         with:
           node-version: 22
 
-      # Yesterday's snapshot lets the scraper send only prices that changed.
+      # Yesterday's snapshot lets the scraper send only prices that changed. Each chain keeps
+      # its own cache; the first run after this change falls back to the old shared one.
       - name: Restore last snapshot
+        if: steps.pick.outputs.run == 'true'
         uses: actions/cache/restore@v4
         with:
           path: state
-          key: price-snapshot-${{ github.run_id }}
-          restore-keys: price-snapshot-
+          key: price-snapshot-${{ matrix.chain }}-${{ github.run_id }}
+          restore-keys: |
+            price-snapshot-${{ matrix.chain }}-
+            price-snapshot-
 
       - name: Scrape prices
+        if: steps.pick.outputs.run == 'true'
         env:
           INGEST_URL: ${{ secrets.INGEST_URL }}
           INGEST_SECRET: ${{ secrets.INGEST_SECRET }}
-          CHAINS: ${{ inputs.chains || vars.CHAINS }}
+          CHAINS: ${{ matrix.chain }}
           MAX_STORES: ${{ inputs.max_stores }}
           FULL_REFRESH: ${{ inputs.full_refresh }}
           NEW_WORLD_STORES: ${{ vars.NEW_WORLD_STORES }}
@@ -56,16 +79,16 @@ jobs:
       # The scraper only advances the snapshot when the app received everything,
       # so it is safe to save it even when the run reports a failure.
       - name: Save snapshot
-        if: always() && hashFiles('state/**') != ''
+        if: always() && steps.pick.outputs.run == 'true' && hashFiles('state/**') != ''
         uses: actions/cache/save@v4
         with:
           path: state
-          key: price-snapshot-${{ github.run_id }}
+          key: price-snapshot-${{ matrix.chain }}-${{ github.run_id }}
 
       - name: Upload price files
-        if: always()
+        if: always() && steps.pick.outputs.run == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: prices-${{ github.run_id }}
+          name: prices-${{ github.run_id }}-${{ matrix.chain }}
           path: output/
           retention-days: 7

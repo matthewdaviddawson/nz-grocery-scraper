@@ -188,7 +188,10 @@ class ChainRun {
       changed: 0,
       removed: 0,
       error: null,
+      // How long this chain took, so a slow chain shows up before its job hits the time limit.
+      duration_min: null,
     };
+    this.chainStartedAt = Date.now();
     this.stores = [];
     this.storesOk = new Set();
     this.current = new Map();
@@ -307,6 +310,8 @@ class ChainRun {
   }
 
   async finish(error) {
+    this.stats.duration_min = Math.round((Date.now() - this.chainStartedAt) / 60000);
+    this.log(`finished in ${this.stats.duration_min} min`);
     if (error) {
       this.stats.error = error.message;
       this.stats.ok = false;
