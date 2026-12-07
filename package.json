@@ -10,6 +10,7 @@
   "scripts": {
     "scrape": "node src/index.js",
     "scrape:test": "node src/index.js --max-stores 1 --max-pages 2 --csv",
-    "mock-ingest": "node tools/mock-ingest.js"
+    "mock-ingest": "node tools/mock-ingest.js",
+    "test": "node --test \"test/*.test.mjs\""
   }
 }

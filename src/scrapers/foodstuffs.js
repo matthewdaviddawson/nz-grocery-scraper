@@ -9,33 +9,51 @@ const MAX_RESULTS = 1000; // Algolia returns at most 1000 hits per query
 const CATEGORY_LEVELS = ['category0NI', 'category1NI', 'category2NI'];
 const SKIP_TOP_CATEGORIES = new Set(['Featured']); // virtual category that duplicates others
 
+/**
+ * Reads every NEW_PRICE promotion, not just the one Foodstuffs marks "best", so a
+ * product with both a public special and a Clubcard price keeps both:
+ *   - the lowest public single price becomes the shelf price (a "was/now" special);
+ *   - the lowest Clubcard single price becomes the member price;
+ *   - one multibuy, public preferred over Clubcard-only.
+ * The label says "(Clubcard)" only when the multibuy itself needs the card, because the
+ * server reads member-only multibuys from the label.
+ */
+export function readPromotions(promotions, base) {
+  const offers = (promotions ?? [])
+    .filter((x) => x?.rewardType === 'NEW_PRICE' && x.rewardValue != null)
+    .map((x) => ({ value: cents(x.rewardValue), qty: x.threshold ?? 1, card: Boolean(x.cardDependencyFlag), unit: x.comparativePrice ?? null }))
+    .filter((x) => x.value != null && x.value > 0);
+  const lowest = (list) => list.reduce((best, x) => (!best || x.value < best.value ? x : best), null);
+  const singles = offers.filter((x) => x.qty <= 1 && (base == null || x.value < base));
+  const publicSingle = lowest(singles.filter((x) => !x.card));
+  const cardSingle = lowest(singles.filter((x) => x.card));
+  const multis = offers.filter((x) => x.qty > 1);
+  // Best value per item; a public deal wins over a Clubcard-only one.
+  const perItem = (list) => list.reduce((best, x) => (!best || x.value / x.qty < best.value / best.qty ? x : best), null);
+  const multi = perItem(multis.filter((x) => !x.card)) ?? perItem(multis.filter((x) => x.card));
+  const label = multi
+    ? `${multi.qty} for $${multi.value.toFixed(2)}${multi.card ? ' (Clubcard)' : ''}`
+    : publicSingle ? 'Special' : cardSingle ? 'Clubcard price' : null;
+  return {
+    price: publicSingle ? publicSingle.value : base,
+    unit: publicSingle?.unit ?? null,
+    // Only worth recording when it beats what everyone pays.
+    memberPrice: cardSingle && (!publicSingle || cardSingle.value < publicSingle.value) ? cardSingle.value : null,
+    multibuyQty: multi?.qty ?? null,
+    multibuyTotal: multi?.value ?? null,
+    label,
+  };
+}
+
 function mapProduct(p, site) {
   const base = cents(p.singlePrice?.price);
-  const promo = p.promotions?.find((x) => x.bestPromotion) ?? p.promotions?.[0];
-  let price = base;
-  let memberPrice = null;
-  let multibuyQty = null;
-  let multibuyTotal = null;
-  let unit = p.singlePrice?.comparativePrice;
-  let label = null;
-
-  if (promo?.rewardType === 'NEW_PRICE' && promo.rewardValue != null) {
-    const value = cents(promo.rewardValue);
-    const card = Boolean(promo.cardDependencyFlag);
-    if ((promo.threshold ?? 1) > 1) {
-      // e.g. threshold 2, rewardValue 700 => "2 for $7.00"
-      multibuyQty = promo.threshold;
-      multibuyTotal = value;
-      label = `${promo.threshold} for $${value.toFixed(2)}${card ? ' (Clubcard)' : ''}`;
-    } else if (card) {
-      memberPrice = value;
-      label = 'Clubcard price';
-    } else {
-      price = value;
-      if (promo.comparativePrice) unit = promo.comparativePrice;
-      label = 'Special';
-    }
-  }
+  const promo = readPromotions(p.promotions, base);
+  const price = promo.price;
+  const memberPrice = promo.memberPrice;
+  const multibuyQty = promo.multibuyQty;
+  const multibuyTotal = promo.multibuyTotal;
+  const unit = promo.unit ?? p.singlePrice?.comparativePrice;
+  const label = promo.label;
 
   const soldByKg = /^kg$/i.test(p.displayName ?? '') || p.saleType === 'WEIGHT';
   const cat = p.categoryTrees?.[0];
