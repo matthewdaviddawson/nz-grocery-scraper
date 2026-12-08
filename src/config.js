@@ -22,6 +22,7 @@ Usage: node src/index.js [options]
   New-retailer sources (never in the default run; name them in --chains):
                          ${SOURCE_IDS.join(', ')}
                          Each is off until approved in src/sources.js AND SOURCE_<ID>=on.
+                         Sample-only sources also need --max-pages 1-5 and no production ingest.
   --help                 Show this help
 
 Environment variables: see README.md.
@@ -113,6 +114,8 @@ export function loadConfig(argv, env = process.env) {
     if (config.ingestUrl && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//.test(config.ingestUrl)) throw new Error('--fixtures may only ingest to localhost (fixtures are not real prices)');
   }
   if (config.ingestUrl && !config.ingestSecret) throw new Error('INGEST_URL is set but INGEST_SECRET is empty');
+  // A bounded sample: few pages, and either no ingest or a local one. Sample-only sources need this.
+  config.sampleMode = config.maxPages >= 1 && config.maxPages <= 5 && (!config.ingestUrl || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//.test(config.ingestUrl));
 
   return config;
 }

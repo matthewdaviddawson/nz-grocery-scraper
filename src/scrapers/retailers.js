@@ -200,10 +200,138 @@ export function feedSize(row) {
 export const FEED_MAX_REJECT_SHARE = 0.05;
 
 // ---------------------------------------------------------------------------------------------
+// Commonsense Organics specials (SilverStripe shop). Each listing card is
+//   <a class="product-brief" href="/shop-online/<category>/.../<slug>/">
+//     <img class="special" ...>  (only on specials)
+//     <h4 class="product-brief-title">Name<small> (500ml)</small></h4>
+//     <p class="product-brief-price">$9.99</p>   or  "$49.90 per Kg"
+// The card shows the current price only: no usual price, no end date, no stock flag. None is
+// invented: regular_price and in_stock stay null.
+
+export const COMMONSENSE_PAGE = 24;
+
+/** A product id that fits the ingest column (64): the URL slug, shortened with a hash if long. */
+function slugId(prefix, slug) {
+  const id = `${prefix}${slug}`;
+  if (id.length <= 64) return id;
+  let hash = 0;
+  for (const char of slug) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+  return `${id.slice(0, 55)}~${hash.toString(36)}`;
+}
+
+/**
+ * @returns {{ records: object[], cards: number, skipped: number }} cards counts every card seen
+ *   (the pager uses it); skipped counts cards that weren't specials or had no readable price.
+ */
+export function parseCommonsenseSpecials(html, source) {
+  const records = [];
+  let cards = 0;
+  let skipped = 0;
+  const seen = new Set();
+  for (const match of String(html).matchAll(/<a class="product-brief" href="([^"]+)">([\s\S]*?)<\/a>/g)) {
+    cards++;
+    const [, href, body] = match;
+    const title = body.match(/<h4 class="product-brief-title">([\s\S]*?)(?:<small>([\s\S]*?)<\/small>)?\s*<\/h4>/);
+    const priceText = decodeHtml(body.match(/<p class="product-brief-price">([\s\S]*?)<\/p>/)?.[1] ?? '');
+    const price = priceText.match(/^\$\s*([\d,]+(?:\.\d{1,2})?)\s*(per\s*kg)?$/i);
+    if (!/<img class="special"/.test(body) || !title || !price) { skipped++; continue; }
+    const path = href.replace(/[?#].*$/, '');
+    const slug = path.split('/').filter(Boolean).at(-1);
+    if (!slug || seen.has(path)) { skipped++; continue; }
+    seen.add(path);
+    const perKg = Boolean(price[2]);
+    const amount = money(price[1]);
+    const size = title[2] ? decodeHtml(title[2]).replace(/^\(|\)$/g, '').trim() : null;
+    const parts = path.split('/').filter(Boolean); // shop-online / category / [sub] / slug
+    const image = body.match(/background-image:\s*url\(([^)]+)\)/)?.[1] ?? null;
+    const record = priceRecord({
+      product_id: slugId('cso:', slug),
+      name: decodeHtml(title[1]),
+      size_text: perKg ? 'per kg' : size,
+      sold_by: perKg ? 'kg' : 'each',
+      category: parts.slice(1, -1).join(' > ') || null,
+      price: amount,
+      on_special: true,
+      promo_label: 'Online special',
+      unit_price: perKg ? amount : null,
+      unit_price_measure: perKg ? 'kg' : null,
+      image_url: image ? new URL(image, `https://${source.domain}/`).toString() : null,
+      product_url: new URL(path, `https://${source.domain}/`).toString(),
+    });
+    record.regular_price = null; // not shown on the page; never assumed equal to the special price
+    records.push(record);
+  }
+  return { records, cards, skipped };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Shopify themes that embed each card's product JSON in the collection page:
+//   <script type="application/json" data-product-json>{ id, title, handle, vendor, type, variants: [...] }</script>
+// Prices there are integer cents. One record per variant, so each size keeps its own price.
+
+const NOT_GROCERY_TYPE = /flower|gift ?card|voucher|merch/i;
+
+export function parseShopifyCollectionHtml(html, source) {
+  const records = [];
+  let skipped = 0;
+  let products = 0;
+  const seen = new Set();
+  for (const match of String(html).matchAll(/<script type="application\/json" data-product-json>([\s\S]*?)<\/script>/g)) {
+    let product;
+    try { product = JSON.parse(match[1]); } catch { skipped++; continue; }
+    if (!product?.id || seen.has(product.id)) continue;
+    seen.add(product.id);
+    products++;
+    if (NOT_GROCERY_TYPE.test(product.type ?? '')) { skipped += product.variants?.length ?? 1; continue; }
+    const image = product.featured_image ? new URL(product.featured_image, `https://${source.domain}/`).toString() : null;
+    for (const variant of product.variants ?? []) {
+      const price = Number.isInteger(variant.price) ? variant.price / 100 : null;
+      if (!(price > 0)) { skipped++; continue; }
+      const compareAt = Number.isInteger(variant.compare_at_price) ? variant.compare_at_price / 100 : null;
+      const variantTitle = variant.title && variant.title !== 'Default Title' ? decodeHtml(variant.title) : '';
+      const optionName = product.options?.length === 1 && variantTitle ? (typeof product.options[0] === 'string' ? product.options[0] : product.options[0]?.name) : null;
+      const label = variantTitle && optionName && /^\d+(\.\d+)?$/.test(variantTitle) ? `${variantTitle} ${optionName.toLowerCase()}` : variantTitle;
+      const size = (variantTitle.match(SIZE_IN_TEXT) ?? product.title?.match(SIZE_IN_TEXT))?.[1] ?? null;
+      records.push(priceRecord({
+        product_id: `shopify:${variant.id}`,
+        name: decodeHtml([product.title, label].filter(Boolean).join(' - ')),
+        brand: product.vendor ? decodeHtml(product.vendor) : null,
+        size_text: size,
+        barcode: validGtin(variant.barcode),
+        category: product.type || null,
+        price,
+        regular_price: compareAt && compareAt > price ? compareAt : price,
+        in_stock: typeof variant.available === 'boolean' ? variant.available : null,
+        image_url: image,
+        product_url: `https://${source.domain}/products/${product.handle}?variant=${variant.id}`,
+      }));
+    }
+  }
+  return { records, products, skipped };
+}
+
+/**
+ * The pack size a Shopify product page states in its <title>, e.g.
+ * "Beef Eye Fillet Steaks - 2 x 160g | The Meat Box" or 'Butchers Box - ["3.65kg"] | ...'.
+ * Null when the title states no size; never derived from the URL or shipping weight.
+ */
+export function sizeFromProductTitle(html) {
+  const title = decodeHtml(String(html).match(/<title>([\s\S]*?)<\/title>/i)?.[1] ?? '');
+  const suffix = title.replace(/ \| [^|]*$/, '').split(' - ').slice(1).join(' - ').replace(/[[\]"]/g, ' ');
+  return suffix.match(SIZE_IN_TEXT)?.[1]?.trim() ?? null;
+}
+
+// ---------------------------------------------------------------------------------------------
 // Scraper objects for the runner.
 
 const SHOPIFY_PAGE = 250;
 const MAX_PAGES = 200;
+
+/** Pages this run may read: a sample-only source is capped at its sample size. */
+function pageLimit(source, ctx, env) {
+  const asked = ctx.maxPages || MAX_PAGES;
+  return source.status === 'sample-only' && env.SOURCE_RUN_MODE === 'sample' ? Math.min(asked, source.maxSamplePages ?? 1) : asked;
+}
 
 /**
  * Builds the runner scraper for one source. With `fixtureDir`, reads saved fixture files instead
@@ -226,7 +354,41 @@ export function makeSourceScraper(source, { fixtureDir = null, env = process.env
       await ctx.addStores(stores);
       await ctx.forEachStore(stores, (store) => ctx.scrapeStore(store, async (emit) => {
         try {
-          if (source.platform === 'shopify') {
+          const pages = pageLimit(source, ctx, env);
+          let sizeLookups = 0;
+          const html = async (name, url) => (fixtureDir ? readFile(join(fixtureDir, name), 'utf8').catch(() => '') : guardedGet(source, url, { json: false, env, deps }));
+          if (source.platform === 'commonsense-specials') {
+            for (let page = 1; page <= pages; page++) {
+              const start = (page - 1) * COMMONSENSE_PAGE;
+              const body = await html(`${source.id}-specials-${page}.html`, `https://${source.domain}/shop-online/specials/?start=${start}`);
+              const { records, cards, skipped } = parseCommonsenseSpecials(body, source);
+              if (skipped) ctx.log(`${store.name}: page ${page}: ${skipped} cards skipped (not a special, or no readable price)`);
+              if (page === 1 && !cards) throw new Error('no product cards found (page layout may have changed)');
+              await emit(records);
+              if (cards < COMMONSENSE_PAGE) break;
+            }
+          } else if (source.platform === 'shopify-collection-html') {
+            for (let page = 1; page <= pages; page++) {
+              const body = await html(`${source.id}-collection-${page}.html`, `https://${source.domain}${source.collectionPath}?page=${page}`);
+              const { records, products, skipped } = parseShopifyCollectionHtml(body, source);
+              if (skipped) ctx.log(`${store.name}: page ${page}: ${skipped} variants skipped (no price, or not grocery)`);
+              if (page === 1 && !products) throw new Error('no product data found (theme may have changed)');
+              if (source.sizeFromProductPage) {
+                // Single-variant products whose listing title has no size: read it from the product page title.
+                // Capped per run (maxSizeLookups): one extra page per product adds up fast on a small shop.
+                for (const record of records.filter((entry) => entry.size_value == null)) {
+                  if (sizeLookups >= (source.maxSizeLookups ?? 0)) break;
+                  sizeLookups++;
+                  const handle = record.product_url.match(/\/products\/([^?]+)/)?.[1];
+                  const pageHtml = handle ? await html(`${source.id}-product-${handle}.html`, `https://${source.domain}/products/${handle}`) : '';
+                  const size = sizeFromProductTitle(pageHtml);
+                  if (size) Object.assign(record, priceRecord({ ...record, size_text: size, size_value: null, size_unit: null }));
+                }
+              }
+              await emit(records);
+              if (!products) break;
+            }
+          } else if (source.platform === 'shopify') {
             for (let page = 1; page <= (ctx.maxPages || MAX_PAGES); page++) {
               const body = fixtureDir ? await fixture(`${source.id}-products-${page}.json`).catch(() => ({ products: [] }))
                 : await guardedGet(source, `https://${source.domain}/products.json?limit=${SHOPIFY_PAGE}&page=${page}`, { env, deps });

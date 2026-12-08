@@ -16,7 +16,11 @@
  * @property {string} name
  * @property {'shopify'|'woocommerce'|'feed'} platform
  * @property {string|null} domain   the only host this source may fetch from
- * @property {'disabled'|'fixture-only'|'approved'} status
+ * @property {'disabled'|'fixture-only'|'sample-only'|'approved'} status
+ * @property {string} [sampleRef]   where the bounded-read assessment is recorded (sample-only)
+ * @property {'full'|'specials-only'} [catalogue] specials-only sources never send removals
+ * @property {number} [minIntervalMs] gap between this source's requests
+ * @property {number} [maxSamplePages] most pages a sample run may read
  * @property {string|null} permissionRef where the permission is recorded (never the document)
  * @property {'national-online'|'store'|'online-single-store'} priceScope
  * @property {'online'|'in_store'|'delivery'} channel
@@ -84,6 +88,33 @@ export const SOURCES = [
     robotsDisallow: ['/wp-json/', '/?rest_route='],
     blocker: 'robots.txt disallows /wp-json/ (the Store API). Needs permission or a feed.',
   },
+  // --- Bounded live samples (2026-12-08) -------------------------------------------------------
+  // Terms checked by hand found no restriction (silent or absent terms) and robots.txt allows the
+  // pages read. The owner asked for bounded reads where evidence supports them. That covers a
+  // small, paced, hand-run sample to a local dry run only. Scheduled collection and publication
+  // are a separate decision: these sources refuse any run that isn't a sample.
+  {
+    id: 'commonsense_organics', registryId: 'retailer:commonsense-organics', name: 'Commonsense Organics (online specials)',
+    platform: 'commonsense-specials', domain: 'commonsenseorganics.co.nz', status: 'sample-only', permissionRef: null,
+    sampleRef: 'app/docs/expansion/integrations-2026-12-08.md#commonsense-organics',
+    catalogue: 'specials-only', priceScope: 'national-online', channel: 'online',
+    stores: [{ store_id: 'online', name: 'Commonsense Organics online shop', region: 'Wellington / Auckland' }],
+    // robots.txt for *: Disallow /assets/, /resources/, /*/SearchForm (checked 2026-12-08).
+    robotsDisallow: ['/assets/', '/resources/', '/*/SearchForm'],
+    minIntervalMs: 3000, maxSamplePages: 3,
+    blocker: 'No terms page exists (checked 2026-12-08). Specials only: no regular price or validity date is shown. Scheduled collection and publication need the owner\'s decision.',
+  },
+  {
+    id: 'the_meat_box', registryId: 'retailer:the-meat-box', name: 'The Meat Box (online, delivered)',
+    platform: 'shopify-collection-html', domain: 'www.themeatbox.co.nz', status: 'sample-only', permissionRef: null,
+    sampleRef: 'app/docs/expansion/integrations-2026-12-08.md#the-meat-box',
+    catalogue: 'full', priceScope: 'national-online', channel: 'delivery',
+    collectionPath: '/collections/all-meat', sizeFromProductPage: true, maxSizeLookups: 8,
+    stores: [{ store_id: 'online-delivery', name: 'The Meat Box (online, delivered NZ-wide)', region: 'NZ' }],
+    robotsDisallow: ['/admin', '/cart/', '/buy/', '/checkout', '/checkouts/', '/orders', '/account', '/services', '/sf_', '/cart.js', '/recommendations/products', '/collections/*sort_by*', '/collections/*+*', '/collections/*filter*&*filter*', '/collections/all/', '/*?*preview_theme_id=*', '/*?*oseid=*'],
+    minIntervalMs: 3000, maxSamplePages: 3,
+    blocker: 'Terms are silent on automated access (checked 2026-12-08). Delivered online prices only; delivery fees are not included. Returned HTTP 429 to product-page reads on 2026-12-08 (after a day of manual checks): size lookups are capped and a 429 stops the run. Scheduled collection and publication need the owner\'s decision.',
+  },
   {
     id: 'chemist_warehouse', registryId: 'retailer:chemist-warehouse', name: 'Chemist Warehouse',
     platform: 'feed', domain: null, status: 'fixture-only', permissionRef: null,
@@ -101,8 +132,15 @@ export const findSourceById = (id) => SOURCES.find((source) => source.id === id)
 /** Why a source may not fetch from the network (null = it may). */
 export function collectionRefusal(source, env = process.env) {
   if (!source) return 'Unknown source';
-  if (source.status !== 'approved') return `Not approved (${source.status}): ${source.blocker}`;
-  if (!source.permissionRef) return 'Approved without a permission reference on file';
+  if (source.status === 'sample-only') {
+    // A bounded, hand-run sample to a local dry run; never a schedule, never production ingest.
+    if (!source.sampleRef) return 'Sample-only without a recorded assessment';
+    if (env.SOURCE_RUN_MODE !== 'sample') return `Sample only: run with --max-pages 1-${source.maxSamplePages ?? 1} and no production ingest (${source.blocker})`;
+  } else if (source.status !== 'approved') {
+    return `Not approved (${source.status}): ${source.blocker}`;
+  } else if (!source.permissionRef) {
+    return 'Approved without a permission reference on file';
+  }
   if (!source.domain && source.platform !== 'feed') return 'No approved domain';
   const flag = `SOURCE_${source.id.toUpperCase()}`;
   if (!/^(1|true|yes|on)$/i.test(env[flag] ?? '')) return `Switched off (set ${flag}=on for this run)`;

@@ -176,6 +176,8 @@ class ChainRun {
     this.run = run;
     this.config = run.config;
     this.chain = scraper.id;
+    // A specials-only source lists what's on special today: a product leaving the page is not removed.
+    this.removalsAllowed = scraper.source?.catalogue !== 'specials-only';
     this.maxPages = this.config.maxPages;
     this.stats = {
       chain: this.chain,
@@ -328,7 +330,7 @@ class ChainRun {
     if (ingest) {
       // Products that disappeared from a store that scraped successfully.
       const removed = [];
-      if (this.previous && this.run.diffEnabled) {
+      if (this.previous && this.run.diffEnabled && this.removalsAllowed) {
         for (const key of this.previous.keys()) {
           const cut = key.indexOf('|');
           const storeId = key.slice(0, cut);

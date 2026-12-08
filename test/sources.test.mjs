@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { SOURCES, collectionRefusal, findSourceById } from '../src/sources.js';
 import { guardedGet, looksBlocked, resetGuard, robotsAllows, SourceBlocked } from '../src/lib/guard.js';
 import { HttpError } from '../src/lib/http.js';
-import { mapFeedRows, parseCsv, parseShopifyProducts, parseWooProducts, validGtin, makeSourceScraper } from '../src/scrapers/retailers.js';
+import { mapFeedRows, parseCsv, parseShopifyProducts, parseWooProducts, validGtin, makeSourceScraper, parseCommonsenseSpecials, parseShopifyCollectionHtml, sizeFromProductTitle } from '../src/scrapers/retailers.js';
+import { Run } from '../src/lib/run.js';
 import { loadConfig } from '../src/config.js';
 
 const FIXTURES = join(import.meta.dirname, 'fixtures', 'sources');
@@ -17,7 +18,8 @@ test('every new-retailer source starts off, with a recorded blocker', () => {
     assert.notEqual(source.status, 'approved', source.id);
     assert.equal(source.permissionRef, null, source.id);
     assert.ok(source.blocker.length > 10, source.id);
-    assert.match(collectionRefusal(source, { [`SOURCE_${source.id.toUpperCase()}`]: 'on' }), /Not approved/);
+    // Switched on but not in a bounded sample run: every source refuses.
+    assert.match(collectionRefusal(source, { [`SOURCE_${source.id.toUpperCase()}`]: 'on' }), source.status === 'sample-only' ? /Sample only/ : /Not approved/);
     assert.ok(source.id.length <= 20 && /^[a-z0-9_]+$/.test(source.id), `${source.id} must fit the ingest chain column`);
   }
 });
@@ -179,4 +181,93 @@ test('a feed with too many bad rows is rejected whole, so nothing is published o
   await makeSourceScraper(source, { env: { SOURCE_CHEMIST_WAREHOUSE: 'on', FEED_CHEMIST_WAREHOUSE_FILE: join(dir, 'feed.csv') } }).run(ctx);
   assert.equal(ctx.emitted.length, 0);
   assert.match(ctx.failed[0], /feed rejected whole: 1 of 3 rows bad/);
+});
+
+// --- Bounded-sample sources ------------------------------------------------------------------
+
+const html = (name) => readFile(join(FIXTURES, name), 'utf8');
+
+test('sample-only sources fetch only in a bounded sample run, never on a schedule', () => {
+  for (const id of ['commonsense_organics', 'the_meat_box']) {
+    const source = findSourceById(id);
+    const flag = { [`SOURCE_${id.toUpperCase()}`]: 'on' };
+    assert.equal(source.status, 'sample-only');
+    assert.ok(source.sampleRef && source.minIntervalMs >= 2000 && source.maxSamplePages <= 5);
+    assert.match(collectionRefusal(source, {}), /Sample only/);
+    assert.match(collectionRefusal(source, { ...flag, SOURCE_RUN_MODE: 'full' }), /Sample only/);
+    assert.match(collectionRefusal(source, { SOURCE_RUN_MODE: 'sample' }), /Switched off/);
+    assert.equal(collectionRefusal(source, { ...flag, SOURCE_RUN_MODE: 'sample' }), null);
+  }
+  assert.equal(loadConfig(['--chains', 'the_meat_box', '--max-pages', '2'], {}).sampleMode, true);
+  assert.equal(loadConfig(['--chains', 'the_meat_box'], {}).sampleMode, false);
+  assert.equal(loadConfig(['--chains', 'the_meat_box', '--max-pages', '2'], { INGEST_URL: 'https://pricesmart.nz/api/ingest/prices', INGEST_SECRET: 's' }).sampleMode, false);
+  assert.equal(loadConfig(['--chains', 'the_meat_box', '--max-pages', '2'], { INGEST_URL: 'http://127.0.0.1:8799/api/ingest/prices', INGEST_SECRET: 's' }).sampleMode, true);
+});
+
+test('robots.txt wildcard rules are honoured, query strings included', () => {
+  const meat = findSourceById('the_meat_box');
+  assert.equal(robotsAllows(meat, '/collections/all-meat?page=2'), true);
+  assert.equal(robotsAllows(meat, '/collections/all-meat?sort_by=price'), false);
+  assert.equal(robotsAllows(meat, '/collections/all/x'), false);
+  assert.equal(robotsAllows(meat, '/products/beef?preview_theme_id=1'), false);
+  const cso = findSourceById('commonsense_organics');
+  assert.equal(robotsAllows(cso, '/shop-online/specials/?start=24'), true);
+  assert.equal(robotsAllows(cso, '/shop-online/SearchForm?q=oats'), false);
+});
+
+test('Commonsense specials: only special cards, current price only, nothing invented', async () => {
+  const { records, cards, skipped } = parseCommonsenseSpecials(await html('commonsense_organics-specials-1.html'), findSourceById('commonsense_organics'));
+  assert.equal(cards, 4);
+  assert.equal(skipped, 2); // not on special; no readable price
+  const [butter, almonds] = records;
+  assert.deepEqual([butter.product_id, butter.price, butter.size_value, butter.size_unit, butter.sold_by], ['cso:synthetic-peanut-butter', 13.99, 700, 'g', 'each']);
+  assert.equal(butter.regular_price, null); // the card doesn't show it
+  assert.equal(butter.on_special, true);
+  assert.equal(butter.in_stock, null);
+  assert.equal(butter.barcode, null);
+  assert.equal(butter.product_url, 'https://commonsenseorganics.co.nz/shop-online/grocery/spreads/synthetic-peanut-butter/');
+  assert.equal(butter.category, 'grocery > spreads');
+  assert.deepEqual([almonds.price, almonds.sold_by, almonds.unit_price, almonds.unit_price_measure, almonds.size_text], [49.9, 'kg', 49.9, 'kg', 'per kg']);
+});
+
+test('Shopify collection HTML: each size keeps its own price; no cheapest-variant price for every size', async () => {
+  const { records, products, skipped } = parseShopifyCollectionHtml(await html('the_meat_box-collection-1.html'), findSourceById('the_meat_box'));
+  assert.equal(products, 5); // the repeated card is counted once
+  assert.equal(skipped, 2); // flowers; a $0 sample
+  const small = records.find((r) => r.product_id === 'shopify:9011');
+  const large = records.find((r) => r.product_id === 'shopify:9012');
+  assert.deepEqual([small.name, small.price, small.regular_price, small.size_value, small.in_stock, small.barcode], ['SYNTHETIC Lamb Chops - 500g', 12.99, 12.99, 500, true, '9415007012344']);
+  assert.deepEqual([large.name, large.price, large.regular_price, large.on_special, large.size_value, large.in_stock], ['SYNTHETIC Lamb Chops - 1kg', 22.99, 24.99, true, 1000, false]);
+  assert.notEqual(small.price, large.price);
+  assert.equal(large.product_url, 'https://www.themeatbox.co.nz/products/synthetic-lamb-chops?variant=9012');
+  assert.equal(records.find((r) => r.product_id === 'shopify:9031').size_value, null); // listing title has no size
+  assert.equal(sizeFromProductTitle('<title>Chicken Thigh, Boneless | Skinless - 500g | The Meat Box</title>'), '500g');
+  assert.equal(sizeFromProductTitle('<title>Gift Card | The Meat Box</title>'), null);
+});
+
+test('the runner reads the size from the product page only when the listing lacks it', async () => {
+  const ctx = fakeCtx();
+  await makeSourceScraper(findSourceById('the_meat_box'), { fixtureDir: FIXTURES }).run(ctx);
+  assert.deepEqual(ctx.failed, []);
+  const steak = ctx.emitted.find((r) => r.product_id === 'shopify:9031');
+  assert.deepEqual([steak.size_text, steak.size_value, steak.size_unit, steak.price, steak.store], ['2 x 160g', 320, 'g', 39.99, 'online-delivery']);
+  assert.equal(ctx.emitted.length, 4);
+});
+
+test('a specials-only source never sends removals; a full catalogue still can', () => {
+  const run = new Run({ outputDir: 'output', stateDir: 'state', ingestUrl: '', changesOnly: true, maxPages: 0, fullRefreshDay: -1 });
+  assert.equal(run.chain({ id: 'commonsense_organics', source: findSourceById('commonsense_organics') }).removalsAllowed, false);
+  assert.equal(run.chain({ id: 'the_meat_box', source: findSourceById('the_meat_box') }).removalsAllowed, true);
+  assert.equal(run.chain({ id: 'woolworths' }).removalsAllowed, true);
+});
+
+test('a 429 rate limit stops the source at once: no retry, no further requests', async () => {
+  resetGuard();
+  const env = { SOURCE_THE_MEAT_BOX: 'on', SOURCE_RUN_MODE: 'sample' };
+  const source = findSourceById('the_meat_box');
+  let calls = 0;
+  const limited = { get: async (url, options) => { calls++; assert.equal(options.retries, 0); throw new HttpError(429, url, 'local_rate_limited'); } };
+  await assert.rejects(guardedGet(source, 'https://www.themeatbox.co.nz/products/x', { env, json: false, deps: limited }), /blocked \(HTTP 429\)/);
+  await assert.rejects(guardedGet(source, 'https://www.themeatbox.co.nz/collections/all-meat?page=2', { env, json: false, deps: limited }), /stopped earlier this run/);
+  assert.equal(calls, 1);
 });

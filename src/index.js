@@ -24,7 +24,7 @@ async function main() {
   await run.open();
 
   // Chains hit different websites, so they run in parallel.
-  const sourceScrapers = SOURCES.filter((source) => config.chains.includes(source.id)).map((source) => makeSourceScraper(source, { fixtureDir: config.fixtureDir || null }));
+  const sourceScrapers = SOURCES.filter((source) => config.chains.includes(source.id)).map((source) => makeSourceScraper(source, { fixtureDir: config.fixtureDir || null, env: { ...process.env, SOURCE_RUN_MODE: config.sampleMode ? 'sample' : 'full' } }));
   const selected = [...SCRAPERS.filter((s) => config.chains.includes(s.id)), ...sourceScrapers];
   const results = await Promise.all(
     selected.map(async (scraper) => {
