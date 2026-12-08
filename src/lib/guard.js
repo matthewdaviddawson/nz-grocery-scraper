@@ -42,7 +42,7 @@ export function robotsAllows(source, path) {
 }
 
 /** Says who is asking instead of passing as a browser. */
-export const SOURCE_USER_AGENT = 'PriceSmartNZ-PriceCheck/0.1 (grocery price comparison; bounded sample)';
+export const SOURCE_USER_AGENT = 'PriceSmartNZ-PriceCheck/0.1 (NZ grocery price comparison; https://pricesmart.nz)';
 
 const lastRequest = new Map();
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));

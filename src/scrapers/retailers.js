@@ -8,7 +8,7 @@
 // Never invented: a missing barcode stays null, a missing stock flag stays null, a price that
 // can't be read skips the row (counted), and nothing is assigned to a store the source didn't name.
 
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { decodeHtml, money, priceRecord, storeRecord } from '../lib/normalize.js';
 import { guardedGet, SourceBlocked } from '../lib/guard.js';
@@ -352,6 +352,11 @@ export function makeSourceScraper(source, { fixtureDir = null, env = process.env
       }
       const stores = ctx.selectStores(source.stores.map((store) => storeRecord({ ...store, url: source.domain ? `https://${source.domain}/` : null })));
       await ctx.addStores(stores);
+      // Sizes read from product pages on earlier runs (never with fixtures, never in a sample run).
+      const stateDir = !fixtureDir && env.SOURCE_RUN_MODE !== 'sample' ? ctx.config?.stateDir : null;
+      const sizeCachePath = source.sizeFromProductPage && stateDir ? join(stateDir, `sizes-${source.id}.json`) : null;
+      const sizeCache = new Map(sizeCachePath ? Object.entries(await readFile(sizeCachePath, 'utf8').then(JSON.parse).catch(() => ({}))) : []);
+      const cachedBefore = sizeCache.size;
       await ctx.forEachStore(stores, (store) => ctx.scrapeStore(store, async (emit) => {
         try {
           const pages = pageLimit(source, ctx, env);
@@ -376,12 +381,17 @@ export function makeSourceScraper(source, { fixtureDir = null, env = process.env
               if (source.sizeFromProductPage) {
                 // Single-variant products whose listing title has no size: read it from the product page title.
                 // Capped per run (maxSizeLookups): one extra page per product adds up fast on a small shop.
+                // Sizes already read are kept in the state dir (sizes cache), so each run reads new products only.
                 for (const record of records.filter((entry) => entry.size_value == null)) {
-                  if (sizeLookups >= (source.maxSizeLookups ?? 0)) break;
-                  sizeLookups++;
                   const handle = record.product_url.match(/\/products\/([^?]+)/)?.[1];
-                  const pageHtml = handle ? await html(`${source.id}-product-${handle}.html`, `https://${source.domain}/products/${handle}`) : '';
-                  const size = sizeFromProductTitle(pageHtml);
+                  if (!handle) continue;
+                  let size = sizeCache.has(handle) ? sizeCache.get(handle) : undefined;
+                  if (size === undefined) {
+                    if (sizeLookups >= (source.maxSizeLookups ?? 0)) continue;
+                    sizeLookups++;
+                    size = sizeFromProductTitle(await html(`${source.id}-product-${handle}.html`, `https://${source.domain}/products/${handle}`));
+                    sizeCache.set(handle, size ?? ''); // '' = page read, no size in its title
+                  }
                   if (size) Object.assign(record, priceRecord({ ...record, size_text: size, size_value: null, size_unit: null }));
                 }
               }
@@ -421,6 +431,12 @@ export function makeSourceScraper(source, { fixtureDir = null, env = process.env
           // A block stops this source; the store fails, so no prices are marked removed.
           if (error instanceof SourceBlocked) ctx.log(`STOPPED: ${error.reason}`);
           throw error;
+        } finally {
+          if (sizeCachePath && sizeCache.size > cachedBefore) {
+            await mkdir(stateDir, { recursive: true });
+            await writeFile(sizeCachePath, JSON.stringify(Object.fromEntries(sizeCache)));
+            ctx.log(`${sizeCache.size - cachedBefore} new pack sizes cached (${sizeCache.size} in all)`);
+          }
         }
       }));
     },

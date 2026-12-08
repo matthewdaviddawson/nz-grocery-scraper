@@ -95,25 +95,28 @@ export const SOURCES = [
   // are a separate decision: these sources refuse any run that isn't a sample.
   {
     id: 'commonsense_organics', registryId: 'retailer:commonsense-organics', name: 'Commonsense Organics (online specials)',
-    platform: 'commonsense-specials', domain: 'commonsenseorganics.co.nz', status: 'sample-only', permissionRef: null,
+    platform: 'commonsense-specials', domain: 'commonsenseorganics.co.nz', status: 'approved',
+    permissionRef: 'owner decision in chat 2026-12-08: schedule and publish; no agreement with the retailer (app/shared/retailer-registry.ts)',
     sampleRef: 'app/docs/expansion/integrations-2026-12-08.md#commonsense-organics',
     catalogue: 'specials-only', priceScope: 'national-online', channel: 'online',
-    stores: [{ store_id: 'online', name: 'Commonsense Organics online shop', region: 'Wellington / Auckland' }],
+    stores: [{ store_id: 'online', name: 'Commonsense Organics online (specials only)', region: 'Wellington / Auckland' }],
     // robots.txt for *: Disallow /assets/, /resources/, /*/SearchForm (checked 2026-12-08).
     robotsDisallow: ['/assets/', '/resources/', '/*/SearchForm'],
     minIntervalMs: 3000, maxSamplePages: 3,
-    blocker: 'No terms page exists (checked 2026-12-08). Specials only: no regular price or validity date is shown. Scheduled collection and publication need the owner\'s decision.',
+    blocker: 'No terms page exists (checked 2026-12-08); no agreement with the retailer. Specials only: no regular price or validity date is shown.',
   },
   {
     id: 'the_meat_box', registryId: 'retailer:the-meat-box', name: 'The Meat Box (online, delivered)',
-    platform: 'shopify-collection-html', domain: 'www.themeatbox.co.nz', status: 'sample-only', permissionRef: null,
+    platform: 'shopify-collection-html', domain: 'www.themeatbox.co.nz', status: 'approved',
+    permissionRef: 'owner decision in chat 2026-12-08: schedule and publish; no agreement with the retailer (app/shared/retailer-registry.ts)',
     sampleRef: 'app/docs/expansion/integrations-2026-12-08.md#the-meat-box',
     catalogue: 'full', priceScope: 'national-online', channel: 'delivery',
     collectionPath: '/collections/all-meat', sizeFromProductPage: true, maxSizeLookups: 8,
     stores: [{ store_id: 'online-delivery', name: 'The Meat Box (online, delivered NZ-wide)', region: 'NZ' }],
     robotsDisallow: ['/admin', '/cart/', '/buy/', '/checkout', '/checkouts/', '/orders', '/account', '/services', '/sf_', '/cart.js', '/recommendations/products', '/collections/*sort_by*', '/collections/*+*', '/collections/*filter*&*filter*', '/collections/all/', '/*?*preview_theme_id=*', '/*?*oseid=*'],
-    minIntervalMs: 3000, maxSamplePages: 3,
-    blocker: 'Terms are silent on automated access (checked 2026-12-08). Delivered online prices only; delivery fees are not included. Returned HTTP 429 to product-page reads on 2026-12-08 (after a day of manual checks): size lookups are capped and a 429 stops the run. Scheduled collection and publication need the owner\'s decision.',
+    // 10 s between requests: the site answered 429 to a burst of product-page reads on 2026-12-08.
+    minIntervalMs: 10000, maxSamplePages: 3,
+    blocker: 'Terms are silent on automated access (checked 2026-12-08). Delivered online prices only; delivery fees are not included. Returned HTTP 429 to product-page reads on 2026-12-08 (after a day of manual checks): size lookups are capped and a 429 stops the run. Sizes found are cached between runs. No agreement with the retailer.',
   },
   {
     id: 'chemist_warehouse', registryId: 'retailer:chemist-warehouse', name: 'Chemist Warehouse',

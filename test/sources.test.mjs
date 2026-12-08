@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SOURCES, collectionRefusal, findSourceById } from '../src/sources.js';
 import { guardedGet, looksBlocked, resetGuard, robotsAllows, SourceBlocked } from '../src/lib/guard.js';
@@ -13,8 +14,12 @@ const FIXTURES = join(import.meta.dirname, 'fixtures', 'sources');
 const fixture = async (name) => JSON.parse(await readFile(join(FIXTURES, name), 'utf8'));
 const approved = (id, extra = {}) => ({ ...findSourceById(id), status: 'approved', permissionRef: 'test-only', ...extra });
 
-test('every new-retailer source starts off, with a recorded blocker', () => {
-  for (const source of SOURCES) {
+const OWNER_DECIDED = ['commonsense_organics', 'the_meat_box'];
+
+test('every new-retailer source starts off, with a recorded blocker, except the two the owner decided', () => {
+  assert.deepEqual(SOURCES.filter((source) => source.status === 'approved').map((source) => source.id).sort(), OWNER_DECIDED);
+  for (const id of OWNER_DECIDED) assert.match(findSourceById(id).permissionRef, /owner decision.*no agreement with the retailer/);
+  for (const source of SOURCES.filter((entry) => !OWNER_DECIDED.includes(entry.id))) {
     assert.notEqual(source.status, 'approved', source.id);
     assert.equal(source.permissionRef, null, source.id);
     assert.ok(source.blocker.length > 10, source.id);
@@ -35,7 +40,7 @@ test('the guard makes no request for an unapproved source', async () => {
   resetGuard();
   let calls = 0;
   const deps = { get: async () => { calls++; return {}; } };
-  for (const source of SOURCES) {
+  for (const source of SOURCES.filter((entry) => !OWNER_DECIDED.includes(entry.id))) {
     await assert.rejects(guardedGet(source, `https://${source.domain ?? 'example.invalid'}/products.json`, { env: { [`SOURCE_${source.id.toUpperCase()}`]: 'on' }, deps }), SourceBlocked);
   }
   assert.equal(calls, 0);
@@ -187,17 +192,13 @@ test('a feed with too many bad rows is rejected whole, so nothing is published o
 
 const html = (name) => readFile(join(FIXTURES, name), 'utf8');
 
-test('sample-only sources fetch only in a bounded sample run, never on a schedule', () => {
-  for (const id of ['commonsense_organics', 'the_meat_box']) {
-    const source = findSourceById(id);
-    const flag = { [`SOURCE_${id.toUpperCase()}`]: 'on' };
-    assert.equal(source.status, 'sample-only');
-    assert.ok(source.sampleRef && source.minIntervalMs >= 2000 && source.maxSamplePages <= 5);
-    assert.match(collectionRefusal(source, {}), /Sample only/);
-    assert.match(collectionRefusal(source, { ...flag, SOURCE_RUN_MODE: 'full' }), /Sample only/);
-    assert.match(collectionRefusal(source, { SOURCE_RUN_MODE: 'sample' }), /Switched off/);
-    assert.equal(collectionRefusal(source, { ...flag, SOURCE_RUN_MODE: 'sample' }), null);
-  }
+test('a sample-only source fetches only in a bounded sample run, never on a schedule', () => {
+  const source = { ...findSourceById('the_meat_box'), status: 'sample-only', permissionRef: null };
+  const flag = { SOURCE_THE_MEAT_BOX: 'on' };
+  assert.match(collectionRefusal(source, {}), /Sample only/);
+  assert.match(collectionRefusal(source, { ...flag, SOURCE_RUN_MODE: 'full' }), /Sample only/);
+  assert.match(collectionRefusal(source, { SOURCE_RUN_MODE: 'sample' }), /Switched off/);
+  assert.equal(collectionRefusal(source, { ...flag, SOURCE_RUN_MODE: 'sample' }), null);
   assert.equal(loadConfig(['--chains', 'the_meat_box', '--max-pages', '2'], {}).sampleMode, true);
   assert.equal(loadConfig(['--chains', 'the_meat_box'], {}).sampleMode, false);
   assert.equal(loadConfig(['--chains', 'the_meat_box', '--max-pages', '2'], { INGEST_URL: 'https://pricesmart.nz/api/ingest/prices', INGEST_SECRET: 's' }).sampleMode, false);
@@ -270,4 +271,44 @@ test('a 429 rate limit stops the source at once: no retry, no further requests',
   await assert.rejects(guardedGet(source, 'https://www.themeatbox.co.nz/products/x', { env, json: false, deps: limited }), /blocked \(HTTP 429\)/);
   await assert.rejects(guardedGet(source, 'https://www.themeatbox.co.nz/collections/all-meat?page=2', { env, json: false, deps: limited }), /stopped earlier this run/);
   assert.equal(calls, 1);
+});
+
+test('the two owner-approved sources run on a schedule only when switched on, at a polite pace', () => {
+  for (const id of OWNER_DECIDED) {
+    const source = findSourceById(id);
+    assert.match(collectionRefusal(source, { SOURCE_RUN_MODE: 'full' }), /Switched off/);
+    assert.equal(collectionRefusal(source, { [`SOURCE_${id.toUpperCase()}`]: 'on', SOURCE_RUN_MODE: 'full' }), null);
+    assert.ok(source.minIntervalMs >= 3000);
+  }
+  assert.ok(findSourceById('the_meat_box').minIntervalMs >= 10000);
+});
+
+test('pack sizes read from product pages are cached, so later runs read only new products', async () => {
+  const stateDir = await mkdtemp(join(tmpdir(), 'sizes-'));
+  try {
+    const source = findSourceById('the_meat_box');
+    const env = { SOURCE_THE_MEAT_BOX: 'on', SOURCE_RUN_MODE: 'full' };
+    const urls = [];
+    const get = async (url) => {
+      urls.push(url);
+      if (url.includes('/collections/')) return url.endsWith('page=1') ? html('the_meat_box-collection-1.html') : '<html></html>';
+      return html('the_meat_box-product-synthetic-eye-fillet.html');
+    };
+    const run = async () => {
+      resetGuard();
+      const ctx = { ...fakeCtx(), config: { stateDir } };
+      await makeSourceScraper(source, { env, deps: { get } }).run(ctx);
+      return ctx;
+    };
+    const first = await run();
+    assert.deepEqual(first.failed, []);
+    assert.equal(first.emitted.find((r) => r.product_id === 'shopify:9031').size_text, '2 x 160g');
+    const productReads = () => urls.filter((url) => url.includes('/products/')).length;
+    assert.equal(productReads(), 1);
+    const second = await run();
+    assert.equal(second.emitted.find((r) => r.product_id === 'shopify:9031').size_text, '2 x 160g');
+    assert.equal(productReads(), 1); // served from the cache: no second product-page read
+  } finally {
+    await rm(stateDir, { recursive: true, force: true });
+  }
 });
