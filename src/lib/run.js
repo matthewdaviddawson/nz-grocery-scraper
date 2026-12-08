@@ -76,8 +76,8 @@ class Ingest {
           body,
         });
       } catch (err) {
-        // A wrong secret or a rejected payload won't fix itself.
-        if (attempt + 1 >= waits.length || err.status === 400 || err.status === 401 || err.status === 413) throw err;
+        // A wrong secret, a rejected payload or a source the app hasn't approved won't fix itself.
+        if (attempt + 1 >= waits.length || err.status === 400 || err.status === 401 || err.status === 403 || err.status === 413) throw err;
         console.error(`[${clock()}] [ingest] upload failed (${String(err.message).slice(0, 80)}); retrying in ${waits[attempt + 1] / 1000}s`);
         await sleep(waits[attempt + 1]);
       }

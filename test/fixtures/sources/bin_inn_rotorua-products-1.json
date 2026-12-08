@@ -1,0 +1,8 @@
+[
+  { "id": 7001, "name": "SYNTHETIC Organic Borlotti Beans 900g", "permalink": "https://example.invalid/borlotti", "is_in_stock": true,
+    "prices": { "price": "699", "regular_price": "799", "sale_price": "699", "currency_code": "NZD", "currency_minor_unit": 2 },
+    "categories": [{ "name": "Legumes" }], "images": [{ "src": "https://example.invalid/borlotti.jpg" }] },
+  { "id": 7002, "name": "SYNTHETIC Cous Cous 500g", "permalink": "https://example.invalid/couscous", "is_in_stock": false,
+    "prices": { "price": "349", "regular_price": "349", "currency_code": "NZD", "currency_minor_unit": 2 }, "categories": [], "images": [] },
+  { "id": 7003, "name": "SYNTHETIC Imported Rice", "prices": { "price": "500", "regular_price": "500", "currency_code": "AUD", "currency_minor_unit": 2 } }
+]

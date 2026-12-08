@@ -1,0 +1,18 @@
+{
+  "products": [
+    {
+      "id": 1001, "title": "SYNTHETIC Rolled Oats 750g", "handle": "synthetic-rolled-oats-750g", "vendor": "Fixture Mill", "product_type": "Pantry",
+      "images": [{ "src": "https://example.invalid/oats.jpg" }],
+      "variants": [{ "id": 50001, "title": "Default Title", "price": "5.99", "compare_at_price": "7.49", "available": true, "barcode": "9415007012344", "sku": "FX-OATS" }]
+    },
+    {
+      "id": 1002, "title": "SYNTHETIC Laundry Liquid", "handle": "synthetic-laundry-liquid", "vendor": "Fixture Clean", "product_type": "Laundry",
+      "images": [],
+      "variants": [
+        { "id": 50002, "title": "1L", "price": "8.00", "compare_at_price": null, "available": true, "barcode": "123", "sku": "FX-LL-1" },
+        { "id": 50003, "title": "2L", "price": "14.50", "compare_at_price": "14.50", "available": false, "barcode": "", "sku": "FX-LL-2" },
+        { "id": 50004, "title": "Sample", "price": "0.00", "compare_at_price": null, "available": true, "barcode": "", "sku": "FX-LL-S" }
+      ]
+    }
+  ]
+}

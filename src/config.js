@@ -1,5 +1,7 @@
 // Settings come from environment variables; CLI flags override them.
 
+import { SOURCE_IDS } from './sources.js';
+
 export const ALL_CHAINS = ['woolworths', 'new_world', 'paknsave', 'freshchoice', 'supervalue'];
 
 const HELP = `
@@ -14,6 +16,12 @@ Usage: node src/index.js [options]
   --no-ingest            Don't POST to INGEST_URL even if it is set
   --full-refresh         Send every price to the ingest endpoint, not just changes
   --csv                  Also write CSV files next to the NDJSON output
+  --fixtures <dir>       Read saved fixture files instead of the network (new-retailer
+                         sources only); ingest may only go to localhost
+
+  New-retailer sources (never in the default run; name them in --chains):
+                         ${SOURCE_IDS.join(', ')}
+                         Each is off until approved in src/sources.js AND SOURCE_<ID>=on.
   --help                 Show this help
 
 Environment variables: see README.md.
@@ -50,6 +58,7 @@ export function loadConfig(argv, env = process.env) {
     // NZ weekday (0 = Sunday) on which every price is re-sent to self-heal the app database.
     fullRefreshDay: envInt(env.FULL_REFRESH_DAY, 0),
     fullRefresh: envBool(env.FULL_REFRESH, false),
+    fixtureDir: env.FIXTURE_DIR || '',
     help: false,
   };
 
@@ -81,6 +90,9 @@ export function loadConfig(argv, env = process.env) {
       case '--full-refresh':
         config.fullRefresh = true;
         break;
+      case '--fixtures':
+        config.fixtureDir = value();
+        break;
       case '--csv':
         config.csv = true;
         break;
@@ -93,8 +105,13 @@ export function loadConfig(argv, env = process.env) {
     }
   }
 
-  const unknown = config.chains.filter((c) => !ALL_CHAINS.includes(c));
-  if (unknown.length) throw new Error(`Unknown chain(s): ${unknown.join(', ')}. Valid: ${ALL_CHAINS.join(', ')}`);
+  const unknown = config.chains.filter((c) => !ALL_CHAINS.includes(c) && !SOURCE_IDS.includes(c));
+  if (unknown.length) throw new Error(`Unknown chain(s): ${unknown.join(', ')}. Valid: ${[...ALL_CHAINS, ...SOURCE_IDS].join(', ')}`);
+  for (const c of SOURCE_IDS) config.storeFilters[c] ??= [];
+  if (config.fixtureDir) {
+    if (config.chains.some((c) => ALL_CHAINS.includes(c))) throw new Error('--fixtures only works with new-retailer sources');
+    if (config.ingestUrl && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//.test(config.ingestUrl)) throw new Error('--fixtures may only ingest to localhost (fixtures are not real prices)');
+  }
   if (config.ingestUrl && !config.ingestSecret) throw new Error('INGEST_URL is set but INGEST_SECRET is empty');
 
   return config;

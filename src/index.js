@@ -7,6 +7,8 @@ import { Run } from './lib/run.js';
 import woolworths from './scrapers/woolworths.js';
 import { newWorld, paknsave } from './scrapers/foodstuffs.js';
 import { freshChoice, superValue } from './scrapers/freshchoice.js';
+import { makeSourceScraper } from './scrapers/retailers.js';
+import { SOURCES } from './sources.js';
 
 const SCRAPERS = [woolworths, newWorld, paknsave, freshChoice, superValue];
 
@@ -22,7 +24,8 @@ async function main() {
   await run.open();
 
   // Chains hit different websites, so they run in parallel.
-  const selected = SCRAPERS.filter((s) => config.chains.includes(s.id));
+  const sourceScrapers = SOURCES.filter((source) => config.chains.includes(source.id)).map((source) => makeSourceScraper(source, { fixtureDir: config.fixtureDir || null }));
+  const selected = [...SCRAPERS.filter((s) => config.chains.includes(s.id)), ...sourceScrapers];
   const results = await Promise.all(
     selected.map(async (scraper) => {
       const ctx = run.chain(scraper);
