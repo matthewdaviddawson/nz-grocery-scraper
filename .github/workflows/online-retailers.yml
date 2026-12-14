@@ -1,4 +1,4 @@
-name: Online retailers (Commonsense specials, The Meat Box)
+name: Online retailers (The Meat Box; Commonsense paused)
 
 # Owner decision 2026-12-08: collect and publish these two daily. Neither retailer has an agreement
 # with PriceSmart; see app/shared/retailer-registry.ts. To stop both at once, set the repository
@@ -8,6 +8,10 @@ name: Online retailers (Commonsense specials, The Meat Box)
 # after 30 h (Commonsense) / 72 h (The Meat Box), so an ended special or a delisted product stops
 # showing without anything being marked removed or out of stock. A 401/403/429 or challenge page stops
 # the source for the rest of the run, with no retries.
+#
+# Commonsense Organics is PAUSED (owner decision 2026-12-15): its site answered every scheduled run
+# since 2026-12-09 with HTTP 403 at /shop-online/specials/, so it is out of the matrix and its source
+# switch is off. Do not re-add it without the retailer's permission or a feed from them.
 
 on:
   schedule:
@@ -28,17 +32,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        chain: [commonsense_organics, the_meat_box]
+        chain: [the_meat_box]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
 
       # Pack sizes already read from The Meat Box's product pages (8 new reads per run at most).
       - name: Restore state
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: state
           key: online-state-${{ matrix.chain }}-${{ github.run_id }}
@@ -51,20 +55,20 @@ jobs:
           INGEST_SECRET: ${{ secrets.INGEST_SECRET }}
           CHAINS: ${{ matrix.chain }}
           CHANGES_ONLY: 'false'
-          SOURCE_COMMONSENSE_ORGANICS: 'on'
+          SOURCE_COMMONSENSE_ORGANICS: 'off'
           SOURCE_THE_MEAT_BOX: 'on'
         run: node src/index.js
 
       - name: Save state
         if: always() && hashFiles('state/**') != ''
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: state
           key: online-state-${{ matrix.chain }}-${{ github.run_id }}
 
       - name: Upload price files
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: prices-${{ github.run_id }}-${{ matrix.chain }}
           path: output/

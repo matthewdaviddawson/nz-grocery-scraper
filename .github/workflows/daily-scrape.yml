@@ -44,10 +44,10 @@ jobs:
           list=",$(echo "$SELECTED" | tr -d ' '),"
           if [ -z "$SELECTED" ] || [[ "$list" == *",${{ matrix.chain }},"* ]]; then echo "run=true" >> "$GITHUB_OUTPUT"; else echo "run=false" >> "$GITHUB_OUTPUT"; fi
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: steps.pick.outputs.run == 'true'
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         if: steps.pick.outputs.run == 'true'
         with:
           node-version: 22
@@ -56,7 +56,7 @@ jobs:
       # its own cache; the first run after this change falls back to the old shared one.
       - name: Restore last snapshot
         if: steps.pick.outputs.run == 'true'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: state
           key: price-snapshot-${{ matrix.chain }}-${{ github.run_id }}
@@ -82,14 +82,14 @@ jobs:
       # so it is safe to save it even when the run reports a failure.
       - name: Save snapshot
         if: always() && steps.pick.outputs.run == 'true' && hashFiles('state/**') != ''
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: state
           key: price-snapshot-${{ matrix.chain }}-${{ github.run_id }}
 
       - name: Upload price files
         if: always() && steps.pick.outputs.run == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: prices-${{ github.run_id }}-${{ matrix.chain }}
           path: output/
