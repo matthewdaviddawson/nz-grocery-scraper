@@ -36,13 +36,28 @@ jobs:
         chain: [woolworths, new_world, paknsave, freshchoice, supervalue]
     steps:
       # Honour the "chains" input (or the CHAINS variable): skip chains not listed.
+      # Paused chains are skipped unless a manual run names them explicitly.
+      # FreshChoice and SuperValue were paused on 2026-12-29: since 16 Dec both store sites have
+      # answered every request (from GitHub and from a home connection) with a Cloudflare bot check
+      # ("Just a moment...", HTTP 403). The scraper stops on a block rather than retrying it.
+      # To resume, remove them from PAUSED once access is sorted out.
       - name: Pick chain
         id: pick
         env:
           SELECTED: ${{ inputs.chains || vars.CHAINS }}
+          PAUSED: freshchoice,supervalue
         run: |
           list=",$(echo "$SELECTED" | tr -d ' '),"
-          if [ -z "$SELECTED" ] || [[ "$list" == *",${{ matrix.chain }},"* ]]; then echo "run=true" >> "$GITHUB_OUTPUT"; else echo "run=false" >> "$GITHUB_OUTPUT"; fi
+          paused=",$PAUSED,"
+          chain="${{ matrix.chain }}"
+          if [ -n "$SELECTED" ]; then
+            if [[ "$list" == *",$chain,"* ]]; then echo "run=true" >> "$GITHUB_OUTPUT"; else echo "run=false" >> "$GITHUB_OUTPUT"; fi
+          elif [[ "$paused" == *",$chain,"* ]]; then
+            echo "$chain is paused (site blocks the scraper); skipping."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - uses: actions/checkout@v7
         if: steps.pick.outputs.run == 'true'
